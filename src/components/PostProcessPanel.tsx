@@ -13,6 +13,28 @@ interface SliderProps {
   onChange: (v: number) => void;
 }
 
+function Switch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+        checked
+          ? "bg-gradient-to-r from-violet-500 to-fuchsia-500"
+          : "bg-zinc-700"
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-md transition-transform ${
+          checked ? "translate-x-6" : "translate-x-1"
+        }`}
+      />
+    </button>
+  );
+}
+
 function Slider({ label, value, min, max, step = 1, display, unit = "", onChange }: SliderProps) {
   return (
     <label className="block">
@@ -64,22 +86,31 @@ export function PostProcessPanel() {
         </button>
       </div>
 
-      {/* Auto Color Correct */}
-      <button
-        onClick={() => k("autoCorrect")(!pp.autoCorrect)}
-        className={`w-full rounded-md px-3 py-2 text-sm font-medium transition-colors ${
-          pp.autoCorrect
-            ? "bg-sky-500 text-zinc-900 hover:bg-sky-400"
-            : "bg-zinc-700 text-zinc-200 hover:bg-zinc-600"
-        }`}
-      >
-        {pp.autoCorrect ? "Auto Correct: On" : "Auto Correct"}
-      </button>
-      {pp.autoCorrect && (
-        <div className="text-[11px] text-zinc-500">
-          Exposure, highlights, shadows, and colour vibrancy are adjusted automatically to balance the image.
+      {/* Auto Color Correct — modern card with toggle */}
+      <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500/20 to-fuchsia-500/20 text-violet-300">
+              <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="currentColor">
+                <path d="M8 1l1.5 4.5L14 7l-4.5 1.5L8 13l-1.5-4.5L2 7l4.5-1.5L8 1z" />
+              </svg>
+            </div>
+            <div>
+              <div className="text-sm font-medium text-zinc-100">Auto Correct</div>
+              <div className="text-[10.5px] text-zinc-500">Smart exposure & color</div>
+            </div>
+          </div>
+          <Switch
+            checked={pp.autoCorrect}
+            onChange={(v) => k("autoCorrect")(v)}
+          />
         </div>
-      )}
+        {pp.autoCorrect && (
+          <div className="mt-2.5 border-t border-zinc-800 pt-2.5 text-[11px] leading-relaxed text-zinc-500">
+            Exposure, highlights, shadows and vibrance are auto-balanced from the image content.
+          </div>
+        )}
+      </div>
 
       <div className="border-t border-zinc-800 pt-3 space-y-3">
         <Slider

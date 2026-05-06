@@ -139,14 +139,14 @@ export function ExportPanel() {
       <button
         onClick={processAll}
         disabled={busy || unprocessed === 0}
-        className="w-full rounded-md bg-sky-500 px-3 py-2 text-sm font-medium text-zinc-900 hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+        className="w-full rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 px-3 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet-500/30 transition hover:shadow-violet-500/50 disabled:cursor-not-allowed disabled:from-zinc-700 disabled:to-zinc-700 disabled:text-zinc-400 disabled:shadow-none"
       >
         {busy ? "Working…" : unprocessed === 0 ? "All processed" : `Process (${unprocessed})`}
       </button>
       <button
         onClick={() => setDialogOpen(true)}
         disabled={busy || processed === 0}
-        className="w-full rounded-md bg-emerald-500 px-3 py-2 text-sm font-medium text-zinc-900 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+        className="w-full rounded-xl border border-zinc-700 bg-zinc-800/60 px-3 py-2.5 text-sm font-semibold text-zinc-100 transition hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
       >
         {processed === 0 ? "Process first" : `Export… (${processed} ready)`}
       </button>

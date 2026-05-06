@@ -66,14 +66,26 @@ export function AdjustmentPanel() {
         <div className="text-xs uppercase tracking-wider text-zinc-500">Composition</div>
         <Slider label="Shadow" value={adj.shadowOpacity} min={0} max={100} unit="%" onChange={k("shadowOpacity")} />
         <Slider label="Margin" value={adj.marginPercent} min={0} max={30} unit="%" onChange={k("marginPercent")} />
-        <label className="flex items-center gap-2 text-sm text-zinc-300">
-          <input
-            type="checkbox"
-            checked={adj.autoDust}
-            onChange={(e) => set("autoDust", e.target.checked)}
-          />
-          Auto dust / spot removal
-        </label>
+        <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
+          <div className="text-sm text-zinc-200">Auto dust / spot removal</div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={adj.autoDust}
+            onClick={() => set("autoDust", !adj.autoDust)}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+              adj.autoDust
+                ? "bg-gradient-to-r from-violet-500 to-fuchsia-500"
+                : "bg-zinc-700"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-md transition-transform ${
+                adj.autoDust ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
       </div>
 
       <div className="border-t border-zinc-800 pt-3 space-y-3">
