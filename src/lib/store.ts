@@ -46,7 +46,6 @@ export const useStore = create<State>((set) => ({
         postProcess: { ...defaultPostProcess },
       }));
       const next = [...s.jobs, ...newJobs];
-      // Always select the first newly added file so it's immediately visible.
       return { jobs: next, selectedId: newJobs[0]?.id ?? s.selectedId ?? null };
     }),
 

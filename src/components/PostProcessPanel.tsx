@@ -8,12 +8,12 @@ interface SliderProps {
   min: number;
   max: number;
   step?: number;
-  unit?: string;
   display?: (v: number) => string;
+  unit?: string;
   onChange: (v: number) => void;
 }
 
-function Slider({ label, value, min, max, step = 1, unit = "", display, onChange }: SliderProps) {
+function Slider({ label, value, min, max, step = 1, display, unit = "", onChange }: SliderProps) {
   return (
     <label className="block">
       <div className="mb-1 flex items-center justify-between text-xs text-zinc-400">
@@ -39,43 +39,49 @@ export function PostProcessPanel() {
   const reset = useStore((s) => s.resetPostProcess);
 
   if (!job) {
-    return (
-      <div className="text-xs text-zinc-500">Select an image to grade.</div>
-    );
+    return <div className="text-xs text-zinc-500">Select an image to grade.</div>;
   }
   if (!job.baseProductCanvas) {
     return (
       <div className="text-xs text-zinc-500">
-        Process this image first to enable per-image color grading.
+        Process this image first to enable color correction.
       </div>
     );
   }
 
   const pp = job.postProcess;
-  const k =
-    <K extends keyof PostProcess>(key: K) =>
-    (v: number) =>
-      setPP(job.id, { [key]: v as PostProcess[K] } as Partial<PostProcess>);
+  const k = <K extends keyof PostProcess>(key: K) => (v: PostProcess[K]) =>
+    setPP(job.id, { [key]: v } as Partial<PostProcess>);
 
   const tempLabel = (v: number) => (v === 0 ? "as-shot" : `${v} K`);
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <div className="text-xs uppercase tracking-wider text-zinc-500">Color grade (per image)</div>
+        <div className="text-xs uppercase tracking-wider text-zinc-500">Color</div>
         <button onClick={() => reset(job.id)} className="text-xs text-zinc-400 hover:text-zinc-200">
           Reset
         </button>
       </div>
 
-      <div className="space-y-3">
-        <Slider label="Exposure" value={pp.exposureEV} min={-1} max={1} step={0.05} unit=" EV" onChange={k("exposureEV")} />
-        <Slider label="Highlights" value={pp.highlights} min={-100} max={100} onChange={k("highlights")} />
-        <Slider label="Shadows" value={pp.shadows} min={-100} max={100} onChange={k("shadows")} />
-      </div>
+      {/* Auto Color Correct */}
+      <button
+        onClick={() => k("autoCorrect")(!pp.autoCorrect)}
+        className={`w-full rounded-md px-3 py-2 text-sm font-medium transition-colors ${
+          pp.autoCorrect
+            ? "bg-sky-500 text-zinc-900 hover:bg-sky-400"
+            : "bg-zinc-700 text-zinc-200 hover:bg-zinc-600"
+        }`}
+      >
+        {pp.autoCorrect ? "Auto Correct: On" : "Auto Correct"}
+      </button>
+      {pp.autoCorrect && (
+        <div className="text-[11px] text-zinc-500">
+          Exposure, highlights, shadows, and colour vibrancy are adjusted automatically to balance the image.
+        </div>
+      )}
 
       <div className="border-t border-zinc-800 pt-3 space-y-3">
-        <div className="text-xs uppercase tracking-wider text-zinc-500">Color</div>
         <Slider
           label="Temperature"
           value={pp.temperatureK}
@@ -85,17 +91,18 @@ export function PostProcessPanel() {
           display={tempLabel}
           onChange={(v) => setPP(job.id, { temperatureK: v < 4500 ? 0 : v })}
         />
-        <Slider label="Tint (G ↔ M)" value={pp.tint} min={-100} max={100} onChange={k("tint")} />
-        <Slider label="Vibrance" value={pp.vibrance} min={-100} max={100} onChange={k("vibrance")} />
-        <Slider label="Saturation" value={pp.saturation} min={-100} max={100} onChange={k("saturation")} />
       </div>
 
       <div className="border-t border-zinc-800 pt-3 space-y-3">
-        <div className="text-xs uppercase tracking-wider text-zinc-500">Detail</div>
-        <Slider label="Clarity" value={pp.clarity} min={-100} max={100} onChange={k("clarity")} />
-        <Slider label="Edge sharpness" value={pp.matteEdge} min={0} max={100} onChange={k("matteEdge")} />
+        <Slider
+          label="Edge sharpness"
+          value={pp.matteEdge}
+          min={0}
+          max={100}
+          onChange={k("matteEdge") as (v: number) => void}
+        />
         <div className="text-[11px] text-zinc-500">
-          Edge sharpness changes take effect on next Process (re-runs matte refinement).
+          Edge sharpness changes take effect on next Process.
         </div>
       </div>
     </div>

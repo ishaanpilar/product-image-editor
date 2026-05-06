@@ -62,6 +62,30 @@ export function compositeOnSquare(input: CompositeInput): OffscreenCanvas {
   return out;
 }
 
+// Transparent variant of compositeOnSquare: same geometry (square side, bbox
+// fit, margin) but no white fill and no shadow. Returns an RGBA canvas with
+// the product's matte alpha intact — for "PNG (transparent)" exports.
+export function compositeOnSquareTransparent(input: Omit<CompositeInput, "shadowOpacity">): OffscreenCanvas {
+  const { product, squareSide, bbox, marginPercent } = input;
+
+  const out = new OffscreenCanvas(squareSide, squareSide);
+  const octx = out.getContext("2d")!;
+  // Leave canvas transparent — no fill.
+
+  const margin = marginPercent / 100;
+  const targetSize = squareSide * (1 - margin * 2);
+  const longest = Math.max(bbox.w, bbox.h);
+  const scale = targetSize / longest;
+  const drawW = product.width * scale;
+  const drawH = product.height * scale;
+  const dx = squareSide / 2 - (bbox.x + bbox.w / 2) * scale;
+  const dy = squareSide / 2 - (bbox.y + bbox.h / 2) * scale;
+
+  octx.imageSmoothingQuality = "high";
+  octx.drawImage(product, dx, dy, drawW, drawH);
+  return out;
+}
+
 export function bboxFromMatte(matte: ImageData): { x: number; y: number; w: number; h: number } {
   const w = matte.width, h = matte.height, d = matte.data;
   let minX = w, minY = h, maxX = 0, maxY = 0;

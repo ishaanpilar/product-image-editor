@@ -5,7 +5,7 @@
 import { Adjustments, PostProcess } from "../types";
 import { autoDustRemoval } from "./dustRemoval";
 import { applyPostGrade } from "./postGrade";
-import { compositeOnSquare } from "./shadow";
+import { compositeOnSquare, compositeOnSquareTransparent } from "./shadow";
 
 export interface ComposeInput {
   baseProductCanvas: OffscreenCanvas;
@@ -16,23 +16,35 @@ export interface ComposeInput {
   pp: PostProcess;
 }
 
-export function composeFinal({
-  baseProductCanvas,
-  matte,
-  bbox,
-  squareSide,
-  adj,
-  pp,
-}: ComposeInput): OffscreenCanvas {
-  let product = baseProductCanvas;
-  if (adj.autoDust) product = autoDustRemoval(product, matte);
-  product = applyPostGrade(product, matte, pp);
+// Internal: run dust + grade and return the graded product canvas (pre-square).
+function gradedProduct(input: ComposeInput): OffscreenCanvas {
+  let product = input.baseProductCanvas;
+  if (input.adj.autoDust) product = autoDustRemoval(product, input.matte);
+  product = applyPostGrade(product, input.matte, input.pp);
+  return product;
+}
+
+// White-background, opaque RGB output. Used for previews and PNG-white / JPEG.
+export function composeFinal(input: ComposeInput): OffscreenCanvas {
+  const product = gradedProduct(input);
   return compositeOnSquare({
     product,
-    matte,
-    shadowOpacity: adj.shadowOpacity,
-    squareSide,
-    bbox,
-    marginPercent: adj.marginPercent,
+    matte: input.matte,
+    shadowOpacity: input.adj.shadowOpacity,
+    squareSide: input.squareSide,
+    bbox: input.bbox,
+    marginPercent: input.adj.marginPercent,
+  });
+}
+
+// Transparent-background RGBA output. Used for PNG-transparent exports.
+export function composeFinalTransparent(input: ComposeInput): OffscreenCanvas {
+  const product = gradedProduct(input);
+  return compositeOnSquareTransparent({
+    product,
+    matte: input.matte,
+    squareSide: input.squareSide,
+    bbox: input.bbox,
+    marginPercent: input.adj.marginPercent,
   });
 }

@@ -22,27 +22,15 @@ export const defaultStraighten: StraightenState = {
 // Per-image post-process color grading. All defaults identity.
 // Applied live to the cutout result in the editor canvas before export.
 export interface PostProcess {
-  exposureEV: number;     // -1.0..+1.0
-  highlights: number;     // -100..+100 (negative = pull down)
-  shadows: number;        // -100..+100 (positive = lift)
+  autoCorrect: boolean;   // when true, exposure/vibrance computed from pixel stats
   temperatureK: number;   // 0 = identity, else 4500..7500
-  tint: number;           // -100..+100
-  vibrance: number;       // -100..+100
-  saturation: number;     // -100..+100
-  clarity: number;        // -100..+100 (mid-frequency local contrast)
   matteEdge: number;      // 0 = no refine, 100 = strong smoothstep crispening
 }
 
 export const defaultPostProcess: PostProcess = {
-  exposureEV: 0,
-  highlights: 0,
-  shadows: 0,
+  autoCorrect: false,
   temperatureK: 0,
-  tint: 0,
-  vibrance: 0,
-  saturation: 0,
-  clarity: 0,
-  matteEdge: 35, // medium default per the chosen "Medium smoothstep + slider"
+  matteEdge: 35,
 };
 
 // GLOBAL pipeline settings (shared by all jobs). Per-image color grading lives
@@ -111,15 +99,24 @@ export interface ImageJob {
   finalCanvas?: OffscreenCanvas;        // current rendered preview (post-grade)
 }
 
-export interface ExportSize {
-  label: string;
-  filenameSuffix: string;
-  pixels: number | "full";
+export type ExportFormat = "png-white" | "png-transparent" | "jpeg";
+
+export interface ExportSettings {
+  scope: "selected" | "processed" | "queue";
+  sizes: number[];          // px sizes; "Full" handled separately via includeFull
+  includeFull: boolean;
+  formats: ExportFormat[];
+  jpegQuality: number;      // 1..100
+  filenamePattern: string;  // tokens: {name} {w} {h} {size} {format} {ext}
+  bundle: "auto" | "always-zip" | "never-zip";
 }
 
-export const exportSizes: ExportSize[] = [
-  { label: "Full",  filenameSuffix: "full", pixels: "full" },
-  { label: "Print", filenameSuffix: "2000", pixels: 2000 },
-  { label: "Web",   filenameSuffix: "1000", pixels: 1000 },
-  { label: "Thumb", filenameSuffix: "500",  pixels: 500 },
-];
+export const defaultExportSettings: ExportSettings = {
+  scope: "processed",
+  sizes: [500, 1000, 2000],
+  includeFull: true,
+  formats: ["png-white"],
+  jpegQuality: 92,
+  filenamePattern: "{name}_{size}.{ext}",
+  bundle: "auto",
+};

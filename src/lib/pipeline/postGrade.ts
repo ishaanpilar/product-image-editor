@@ -1,11 +1,11 @@
 // Post-process color grading applied to the cutout product pixels only.
-// Designed to run live in the browser at preview resolution (fast) and at full
-// resolution at export time. All operations are single-pass over the pixel array.
+// Fast single-pass over the pixel array; safe to call at both preview and
+// full-export resolution.
 //
-// All defaults are identity. With every slider at 0 this is a pass-through.
+// When autoCorrect is on we analyse the product pixels first (one scan) to
+// derive exposure and vibrance corrections automatically, then apply them.
 
 import { PostProcess } from "../types";
-import { boxBlur1ch } from "./blur";
 import { makeOffscreen } from "./decode";
 
 export function applyPostGrade(
@@ -22,8 +22,7 @@ export function applyPostGrade(
   const d = img.data;
   const md = matte.data;
 
-  // Pre-compute per-channel gains once.
-  const expGain = Math.pow(2, pp.exposureEV);
+  // --- temperature gain ---
   const refTempK = 6500;
   let rGain = 1, bGain = 1;
   if (pp.temperatureK !== 0) {
@@ -31,67 +30,81 @@ export function applyPostGrade(
     rGain = Math.max(0.5, 1 - k * 0.4);
     bGain = Math.max(0.5, 1 + k * 0.4);
   }
-  const gGain = 1 + (pp.tint / 100) * 0.15;
-  const satFactor = 1 + pp.saturation / 100;     // -1..+1 → 0..2
-  const vibFactor = pp.vibrance / 100;           // -1..+1
-  const hiAmt = pp.highlights / 100;             // negative pulls down highlights
-  const shAmt = pp.shadows / 100;                // positive lifts shadows
 
-  // Clarity: apply a high-pass of luminance, scaled.
-  let clarityHP: Float32Array | null = null;
-  if (pp.clarity !== 0) {
-    const lum = new Uint8ClampedArray(w * h);
+  // --- auto correction analysis ---
+  let expGain = 1;
+  let vibFactor = 0;
+  let hiAmt = 0;
+  let shAmt = 0;
+
+  if (pp.autoCorrect) {
+    let sumLum = 0, sumSat = 0, pixCount = 0;
     for (let i = 0, j = 0; i < d.length; i += 4, j++) {
-      lum[j] = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
+      if (md[i + 3] < 8) continue;
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const lum = r * 0.299 + g * 0.587 + b * 0.114;
+      sumLum += lum;
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      sumSat += max === 0 ? 0 : (max - min) / max;
+      pixCount++;
     }
-    const blurred = boxBlur1ch(new Uint8ClampedArray(lum), w, h, Math.max(8, Math.round(Math.min(w, h) * 0.01)));
-    clarityHP = new Float32Array(w * h);
-    const k = pp.clarity / 100; // -1..+1
-    for (let j = 0; j < lum.length; j++) {
-      clarityHP[j] = (lum[j] - blurred[j]) * k;
+
+    if (pixCount > 0) {
+      const avgLum = sumLum / pixCount;           // 0..255
+      const avgSat = sumSat / pixCount;           // 0..1
+
+      // Target: 42% luminance (128 * 0.42 ≈ 107) — bright, clean product tone.
+      const TARGET_LUM = 107;
+      const lumRatio = avgLum / TARGET_LUM;       // >1 = too bright, <1 = too dark
+
+      // Exposure: nudge within ±1.2 EV to meet target. Dampen large corrections.
+      const rawEV = -Math.log2(lumRatio);         // EV needed
+      const clampedEV = Math.max(-1.2, Math.min(1.2, rawEV * 0.75)); // 75% of what's needed
+      expGain = Math.pow(2, clampedEV);
+
+      // Highlights/shadows tonal balance on top of the exposure shift.
+      if (lumRatio > 1.3) {
+        // Overexposed: pull highlights down gently.
+        hiAmt = Math.min(0.6, (lumRatio - 1.3) * 0.8);
+      } else if (lumRatio < 0.75) {
+        // Underexposed: lift shadows gently.
+        shAmt = Math.min(0.6, (0.75 - lumRatio) * 0.8);
+      }
+
+      // Vibrance: boost if colours are dull (avgSat < 0.25), leave vivid shots alone.
+      if (avgSat < 0.25) {
+        vibFactor = Math.min(0.5, (0.25 - avgSat) * 2.0);
+      }
     }
   }
 
+  // --- pixel loop ---
   for (let i = 0, j = 0; i < d.length; i += 4, j++) {
     const a = md[i + 3];
     if (a < 8) continue;
 
-    let r = d[i] * rGain * expGain;
-    let g = d[i + 1] * gGain * expGain;
+    let r = d[i]     * rGain * expGain;
+    let g = d[i + 1] *         expGain;
     let b = d[i + 2] * bGain * expGain;
 
-    // Highlights / shadows on luminance, mask shapes by current lum.
     if (hiAmt !== 0 || shAmt !== 0) {
       const lum = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
-      // Smooth top/bottom masks.
-      const hiMask = smoothstep(0.5, 1, lum);     // 0 below mid, 1 at white
-      const shMask = 1 - smoothstep(0, 0.5, lum); // 1 at black, 0 at mid
-      const adj = (hiAmt * -0.6 * hiMask + shAmt * 0.6 * shMask) * 255;
+      const hiMask = smoothstep(0.5, 1.0, lum);
+      const shMask = 1 - smoothstep(0.0, 0.5, lum);
+      const adj = (-hiAmt * 0.6 * hiMask + shAmt * 0.6 * shMask) * 255;
       r += adj; g += adj; b += adj;
     }
 
-    if (clarityHP) {
-      const hp = clarityHP[j];
-      r += hp; g += hp; b += hp;
-    }
-
-    if (vibFactor !== 0 || satFactor !== 1) {
+    if (vibFactor !== 0) {
       const lum = r * 0.299 + g * 0.587 + b * 0.114;
-      // Vibrance: boost low-saturation pixels first.
-      if (vibFactor !== 0) {
-        const max = Math.max(r, g, b);
-        const min = Math.min(r, g, b);
-        const sat = max === 0 ? 0 : (max - min) / max;
-        const v = vibFactor * (1 - sat) * 1.5;
-        r = lum + (r - lum) * (1 + v);
-        g = lum + (g - lum) * (1 + v);
-        b = lum + (b - lum) * (1 + v);
-      }
-      if (satFactor !== 1) {
-        r = lum + (r - lum) * satFactor;
-        g = lum + (g - lum) * satFactor;
-        b = lum + (b - lum) * satFactor;
-      }
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const sat = max === 0 ? 0 : (max - min) / max;
+      const v = vibFactor * (1 - sat) * 1.5;
+      r = lum + (r - lum) * (1 + v);
+      g = lum + (g - lum) * (1 + v);
+      b = lum + (b - lum) * (1 + v);
     }
 
     d[i]     = clamp255(r);
@@ -105,16 +118,7 @@ export function applyPostGrade(
 }
 
 function isIdentity(pp: PostProcess): boolean {
-  return (
-    pp.exposureEV === 0 &&
-    pp.highlights === 0 &&
-    pp.shadows === 0 &&
-    pp.temperatureK === 0 &&
-    pp.tint === 0 &&
-    pp.vibrance === 0 &&
-    pp.saturation === 0 &&
-    pp.clarity === 0
-  );
+  return !pp.autoCorrect && pp.temperatureK === 0;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number) {
