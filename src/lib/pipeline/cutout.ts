@@ -1,51 +1,37 @@
 // Calls the server proxy (/api/cutout) which forwards to Photoroom.
 // Returns the matte (alpha channel) as ImageData at full input resolution.
 //
-// Upload strategy: client-side smart compression. Vercel serverless functions
-// cap request bodies at 4.5MB; we target ≤4MB to leave headroom for multipart
-// overhead. Photoroom needs decent quality on the matte edges, so we prefer
-// keeping resolution and lowering JPEG quality first, only resizing when we
-// can't hit the byte budget at quality ≥ 0.75.
+// Two upload modes, chosen automatically:
+// - Vercel:   smart JPEG compression to ≤4MB (Vercel's serverless body cap).
+// - Local/self-hosted: full PNG, no cap — best edge fidelity. Falls through
+//   to JPEG-98 only if Photoroom's own 30MB / 25MP limits would be exceeded.
+//
+// The flag NEXT_PUBLIC_IS_VERCEL is set at build time from process.env.VERCEL
+// in next.config.ts. On Vercel it's "1", locally it's "".
 
-const TARGET_BYTES = 4 * 1024 * 1024; // 4MB hard ceiling we send to /api/cutout
-const MIN_QUALITY = 0.75;             // below this, edges get noisy → shrink instead
-const MAX_QUALITY = 0.92;             // above this, no visual gain on JPEG photos
-const MAX_PIXELS = 16_000_000;        // initial cap (16MP) — Photoroom's own cap is 25MP
+const ON_VERCEL = process.env.NEXT_PUBLIC_IS_VERCEL === "1";
+
+// Vercel mode
+const VERCEL_TARGET_BYTES = 4 * 1024 * 1024;
+const VERCEL_MAX_PIXELS = 16_000_000;
+const VERCEL_MIN_QUALITY = 0.75;
+const VERCEL_MAX_QUALITY = 0.92;
+
+// Unrestricted mode (local dev, self-hosted)
+const PHOTOROOM_MAX_PIXELS = 24_000_000;     // 24MP under their 25MP cap
+const PHOTOROOM_MAX_BYTES = 28 * 1024 * 1024; // 28MB under their 30MB cap
+const PHOTOROOM_JPEG_FALLBACK = 0.98;
 
 export async function fetchCutout(canvas: OffscreenCanvas): Promise<ImageData> {
   const nativeW = canvas.width;
   const nativeH = canvas.height;
 
-  // Step 1: cap pixel count up-front. Most photos won't trip this.
-  let uploadCanvas = await capPixels(canvas, MAX_PIXELS);
+  const { blob, filename } = ON_VERCEL
+    ? await prepareForVercel(canvas)
+    : await prepareForLocal(canvas);
 
-  // Step 2: estimate the right JPEG quality from a single calibration encode.
-  // We encode at MAX_QUALITY, measure bytes/pixel, then either accept, drop
-  // quality, or resize until we're under TARGET_BYTES.
-  let blob = await encodeJpeg(uploadCanvas, MAX_QUALITY);
-
-  if (blob.size > TARGET_BYTES) {
-    // Calibrated guess: how much do we need to shrink the byte budget?
-    // JPEG size scales roughly linearly with quality at q ≥ 0.6, and with
-    // pixel count. Start by lowering quality.
-    const ratio = TARGET_BYTES / blob.size;
-    const targetQuality = clamp(MAX_QUALITY * Math.pow(ratio, 0.7), MIN_QUALITY, MAX_QUALITY);
-    blob = await encodeJpeg(uploadCanvas, targetQuality);
-
-    // Still too big? Shrink dimensions while holding MIN_QUALITY.
-    while (blob.size > TARGET_BYTES) {
-      const shrink = Math.sqrt(TARGET_BYTES / blob.size) * 0.95; // 5% safety margin
-      const w = Math.max(512, Math.floor(uploadCanvas.width * shrink));
-      const h = Math.max(512, Math.floor(uploadCanvas.height * shrink));
-      if (w === uploadCanvas.width && h === uploadCanvas.height) break;
-      uploadCanvas = await resize(uploadCanvas, w, h);
-      blob = await encodeJpeg(uploadCanvas, MIN_QUALITY);
-    }
-  }
-
-  // Step 3: send to our proxy.
   const fd = new FormData();
-  fd.append("image_file", blob, "input.jpg");
+  fd.append("image_file", blob, filename);
 
   const res = await fetch("/api/cutout", { method: "POST", body: fd });
   if (!res.ok) {
@@ -53,7 +39,6 @@ export async function fetchCutout(canvas: OffscreenCanvas): Promise<ImageData> {
     throw new Error(`Cutout API failed (${res.status}): ${text || res.statusText}`);
   }
 
-  // Step 4: decode matte and scale back to native resolution if needed.
   const cutBlob = await res.blob();
   const bitmap = await createImageBitmap(cutBlob, {
     premultiplyAlpha: "none",
@@ -70,6 +55,55 @@ export async function fetchCutout(canvas: OffscreenCanvas): Promise<ImageData> {
   const ctx = tmp.getContext("2d", { willReadFrequently: true })!;
   ctx.drawImage(bitmap, 0, 0);
   return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+}
+
+// --- Vercel: smart compression to fit 4MB serverless body cap ---
+async function prepareForVercel(
+  canvas: OffscreenCanvas
+): Promise<{ blob: Blob; filename: string }> {
+  let upload = await capPixels(canvas, VERCEL_MAX_PIXELS);
+
+  // Calibration encode at max quality, then derive the right quality in one shot.
+  let blob = await encodeJpeg(upload, VERCEL_MAX_QUALITY);
+
+  if (blob.size > VERCEL_TARGET_BYTES) {
+    const ratio = VERCEL_TARGET_BYTES / blob.size;
+    const targetQ = clamp(
+      VERCEL_MAX_QUALITY * Math.pow(ratio, 0.7),
+      VERCEL_MIN_QUALITY,
+      VERCEL_MAX_QUALITY
+    );
+    blob = await encodeJpeg(upload, targetQ);
+
+    while (blob.size > VERCEL_TARGET_BYTES) {
+      const shrink = Math.sqrt(VERCEL_TARGET_BYTES / blob.size) * 0.95;
+      const w = Math.max(512, Math.floor(upload.width * shrink));
+      const h = Math.max(512, Math.floor(upload.height * shrink));
+      if (w === upload.width && h === upload.height) break;
+      upload = await resize(upload, w, h);
+      blob = await encodeJpeg(upload, VERCEL_MIN_QUALITY);
+    }
+  }
+
+  return { blob, filename: "input.jpg" };
+}
+
+// --- Local/self-hosted: full quality, only respect Photoroom's own limits ---
+async function prepareForLocal(
+  canvas: OffscreenCanvas
+): Promise<{ blob: Blob; filename: string }> {
+  const upload = await capPixels(canvas, PHOTOROOM_MAX_PIXELS);
+
+  // PNG first for best edge fidelity.
+  let blob = await upload.convertToBlob({ type: "image/png" });
+  if (blob.size <= PHOTOROOM_MAX_BYTES) {
+    return { blob, filename: "input.png" };
+  }
+
+  // PNG too big for Photoroom (rare — only on huge clean images).
+  // Fall back to JPEG-98, visually indistinguishable from PNG on photos.
+  blob = await encodeJpeg(upload, PHOTOROOM_JPEG_FALLBACK);
+  return { blob, filename: "input.jpg" };
 }
 
 async function capPixels(src: OffscreenCanvas, max: number): Promise<OffscreenCanvas> {
