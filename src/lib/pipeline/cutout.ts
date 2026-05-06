@@ -6,16 +6,20 @@
 // 25MP pixel budget. JPEG-95 was softening fine edges; JPEG-98 is visually
 // indistinguishable from PNG on photographic content but ~2x smaller.
 
-const PHOTOROOM_MAX_PIXELS = 24_000_000; // 24MP safety margin under their 25MP cap
-const PHOTOROOM_MAX_BYTES = 28 * 1024 * 1024; // 28MB safety margin under their 30MB cap
-const JPEG_FALLBACK_QUALITY = 0.98;
+// Vercel serverless functions cap request bodies at 4.5MB on Hobby plan.
+// Stay safely under that — Photoroom's own caps (25MP / 30MB) are looser
+// but irrelevant since our proxy is the bottleneck.
+const VERCEL_BODY_LIMIT = 4 * 1024 * 1024; // 4MB ceiling, leaves headroom for multipart overhead
+const PHOTOROOM_MAX_PIXELS = 12_000_000;   // 12MP — produces ~3MB JPEG-92 typically
+const JPEG_QUALITY_HIGH = 0.92;
+const JPEG_QUALITY_FALLBACK = 0.82;
 
 export async function fetchCutout(canvas: OffscreenCanvas): Promise<ImageData> {
   const nativeW = canvas.width;
   const nativeH = canvas.height;
   const totalPixels = nativeW * nativeH;
 
-  // Step 1: downsample only if pixel count exceeds the cap.
+  // Step 1: downsample if pixel count exceeds our cap.
   let uploadCanvas: OffscreenCanvas = canvas;
   if (totalPixels > PHOTOROOM_MAX_PIXELS) {
     const scale = Math.sqrt(PHOTOROOM_MAX_PIXELS / totalPixels);
@@ -27,15 +31,37 @@ export async function fetchCutout(canvas: OffscreenCanvas): Promise<ImageData> {
     ctx.drawImage(canvas, 0, 0, w, h);
   }
 
-  // Step 2: try PNG first (best edge fidelity); fall back to JPEG-98 if too big.
-  let blob = await uploadCanvas.convertToBlob({ type: "image/png" });
-  let filename = "input.png";
-  if (blob.size > PHOTOROOM_MAX_BYTES) {
+  // Step 2: encode JPEG (PNG would routinely exceed the 4.5MB Vercel cap).
+  // Try high quality first, drop quality if still too big, then resize as last resort.
+  const filename = "input.jpg";
+  let blob = await uploadCanvas.convertToBlob({
+    type: "image/jpeg",
+    quality: JPEG_QUALITY_HIGH,
+  });
+
+  if (blob.size > VERCEL_BODY_LIMIT) {
     blob = await uploadCanvas.convertToBlob({
       type: "image/jpeg",
-      quality: JPEG_FALLBACK_QUALITY,
+      quality: JPEG_QUALITY_FALLBACK,
     });
-    filename = "input.jpg";
+  }
+
+  // If still too big, resize down progressively until it fits.
+  let attempt = 0;
+  while (blob.size > VERCEL_BODY_LIMIT && attempt < 4) {
+    attempt++;
+    const shrink = 0.8;
+    const w = Math.floor(uploadCanvas.width * shrink);
+    const h = Math.floor(uploadCanvas.height * shrink);
+    const next = new OffscreenCanvas(w, h);
+    const ctx = next.getContext("2d")!;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(uploadCanvas, 0, 0, w, h);
+    uploadCanvas = next;
+    blob = await uploadCanvas.convertToBlob({
+      type: "image/jpeg",
+      quality: JPEG_QUALITY_FALLBACK,
+    });
   }
 
   const fd = new FormData();
