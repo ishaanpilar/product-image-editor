@@ -1,85 +1,64 @@
 // Calls the server proxy (/api/cutout) which forwards to Photoroom.
 // Returns the matte (alpha channel) as ImageData at full input resolution.
 //
-// Format strategy: PNG when small enough (best edge fidelity → sharper matte),
-// fall back to JPEG-98 only when PNG would exceed Photoroom's 30MB cap or our
-// 25MP pixel budget. JPEG-95 was softening fine edges; JPEG-98 is visually
-// indistinguishable from PNG on photographic content but ~2x smaller.
+// Upload strategy: client-side smart compression. Vercel serverless functions
+// cap request bodies at 4.5MB; we target ≤4MB to leave headroom for multipart
+// overhead. Photoroom needs decent quality on the matte edges, so we prefer
+// keeping resolution and lowering JPEG quality first, only resizing when we
+// can't hit the byte budget at quality ≥ 0.75.
 
-// Vercel serverless functions cap request bodies at 4.5MB on Hobby plan.
-// Stay safely under that — Photoroom's own caps (25MP / 30MB) are looser
-// but irrelevant since our proxy is the bottleneck.
-const VERCEL_BODY_LIMIT = 4 * 1024 * 1024; // 4MB ceiling, leaves headroom for multipart overhead
-const PHOTOROOM_MAX_PIXELS = 12_000_000;   // 12MP — produces ~3MB JPEG-92 typically
-const JPEG_QUALITY_HIGH = 0.92;
-const JPEG_QUALITY_FALLBACK = 0.82;
+const TARGET_BYTES = 4 * 1024 * 1024; // 4MB hard ceiling we send to /api/cutout
+const MIN_QUALITY = 0.75;             // below this, edges get noisy → shrink instead
+const MAX_QUALITY = 0.92;             // above this, no visual gain on JPEG photos
+const MAX_PIXELS = 16_000_000;        // initial cap (16MP) — Photoroom's own cap is 25MP
 
 export async function fetchCutout(canvas: OffscreenCanvas): Promise<ImageData> {
   const nativeW = canvas.width;
   const nativeH = canvas.height;
-  const totalPixels = nativeW * nativeH;
 
-  // Step 1: downsample if pixel count exceeds our cap.
-  let uploadCanvas: OffscreenCanvas = canvas;
-  if (totalPixels > PHOTOROOM_MAX_PIXELS) {
-    const scale = Math.sqrt(PHOTOROOM_MAX_PIXELS / totalPixels);
-    const w = Math.floor(nativeW * scale);
-    const h = Math.floor(nativeH * scale);
-    uploadCanvas = new OffscreenCanvas(w, h);
-    const ctx = uploadCanvas.getContext("2d")!;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(canvas, 0, 0, w, h);
+  // Step 1: cap pixel count up-front. Most photos won't trip this.
+  let uploadCanvas = await capPixels(canvas, MAX_PIXELS);
+
+  // Step 2: estimate the right JPEG quality from a single calibration encode.
+  // We encode at MAX_QUALITY, measure bytes/pixel, then either accept, drop
+  // quality, or resize until we're under TARGET_BYTES.
+  let blob = await encodeJpeg(uploadCanvas, MAX_QUALITY);
+
+  if (blob.size > TARGET_BYTES) {
+    // Calibrated guess: how much do we need to shrink the byte budget?
+    // JPEG size scales roughly linearly with quality at q ≥ 0.6, and with
+    // pixel count. Start by lowering quality.
+    const ratio = TARGET_BYTES / blob.size;
+    const targetQuality = clamp(MAX_QUALITY * Math.pow(ratio, 0.7), MIN_QUALITY, MAX_QUALITY);
+    blob = await encodeJpeg(uploadCanvas, targetQuality);
+
+    // Still too big? Shrink dimensions while holding MIN_QUALITY.
+    while (blob.size > TARGET_BYTES) {
+      const shrink = Math.sqrt(TARGET_BYTES / blob.size) * 0.95; // 5% safety margin
+      const w = Math.max(512, Math.floor(uploadCanvas.width * shrink));
+      const h = Math.max(512, Math.floor(uploadCanvas.height * shrink));
+      if (w === uploadCanvas.width && h === uploadCanvas.height) break;
+      uploadCanvas = await resize(uploadCanvas, w, h);
+      blob = await encodeJpeg(uploadCanvas, MIN_QUALITY);
+    }
   }
 
-  // Step 2: encode JPEG (PNG would routinely exceed the 4.5MB Vercel cap).
-  // Try high quality first, drop quality if still too big, then resize as last resort.
-  const filename = "input.jpg";
-  let blob = await uploadCanvas.convertToBlob({
-    type: "image/jpeg",
-    quality: JPEG_QUALITY_HIGH,
-  });
-
-  if (blob.size > VERCEL_BODY_LIMIT) {
-    blob = await uploadCanvas.convertToBlob({
-      type: "image/jpeg",
-      quality: JPEG_QUALITY_FALLBACK,
-    });
-  }
-
-  // If still too big, resize down progressively until it fits.
-  let attempt = 0;
-  while (blob.size > VERCEL_BODY_LIMIT && attempt < 4) {
-    attempt++;
-    const shrink = 0.8;
-    const w = Math.floor(uploadCanvas.width * shrink);
-    const h = Math.floor(uploadCanvas.height * shrink);
-    const next = new OffscreenCanvas(w, h);
-    const ctx = next.getContext("2d")!;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(uploadCanvas, 0, 0, w, h);
-    uploadCanvas = next;
-    blob = await uploadCanvas.convertToBlob({
-      type: "image/jpeg",
-      quality: JPEG_QUALITY_FALLBACK,
-    });
-  }
-
+  // Step 3: send to our proxy.
   const fd = new FormData();
-  fd.append("image_file", blob, filename);
+  fd.append("image_file", blob, "input.jpg");
 
   const res = await fetch("/api/cutout", { method: "POST", body: fd });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(`Cutout API failed (${res.status}): ${text || res.statusText}`);
   }
+
+  // Step 4: decode matte and scale back to native resolution if needed.
   const cutBlob = await res.blob();
   const bitmap = await createImageBitmap(cutBlob, {
     premultiplyAlpha: "none",
     colorSpaceConversion: "none",
   });
-  // Scale the matte back to native resolution if we downsampled the upload, or
-  // if Photoroom returned a different size for any reason. Bilinear is fine for
-  // an alpha matte — anti-aliased edges expand naturally.
   if (bitmap.width !== nativeW || bitmap.height !== nativeH) {
     const scaled = new OffscreenCanvas(nativeW, nativeH);
     const sctx = scaled.getContext("2d", { willReadFrequently: true })!;
@@ -91,4 +70,27 @@ export async function fetchCutout(canvas: OffscreenCanvas): Promise<ImageData> {
   const ctx = tmp.getContext("2d", { willReadFrequently: true })!;
   ctx.drawImage(bitmap, 0, 0);
   return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+}
+
+async function capPixels(src: OffscreenCanvas, max: number): Promise<OffscreenCanvas> {
+  const total = src.width * src.height;
+  if (total <= max) return src;
+  const scale = Math.sqrt(max / total);
+  return resize(src, Math.floor(src.width * scale), Math.floor(src.height * scale));
+}
+
+async function resize(src: OffscreenCanvas, w: number, h: number): Promise<OffscreenCanvas> {
+  const out = new OffscreenCanvas(w, h);
+  const ctx = out.getContext("2d")!;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(src, 0, 0, w, h);
+  return out;
+}
+
+function encodeJpeg(c: OffscreenCanvas, quality: number): Promise<Blob> {
+  return c.convertToBlob({ type: "image/jpeg", quality });
+}
+
+function clamp(v: number, lo: number, hi: number) {
+  return v < lo ? lo : v > hi ? hi : v;
 }
