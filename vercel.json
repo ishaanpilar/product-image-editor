@@ -1,8 +1,5 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": ".next",
-  "framework": "nextjs",
-  "env": {
-    "PHOTOROOM_API_KEY": "@photoroom_api_key"
-  }
+  "framework": "nextjs"
 }
